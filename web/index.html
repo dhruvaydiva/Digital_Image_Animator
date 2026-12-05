@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Glyph Particle Portrait</title>
+<style>
+:root{--bg:#05060b;--fg:#d7dbe6;--ac:#f3c27b;--pn:#121521;color-scheme:dark;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html,body{margin:0;background:var(--bg);color:var(--fg);font:14px system-ui,sans-serif}
+body{display:flex;flex-direction:column;align-items:center;gap:12px;padding:16px}
+h1{margin:4px 0 0;font-size:18px;letter-spacing:.12em;color:var(--ac)}
+p{margin:0;color:#8b93a7;text-align:center;max-width:760px}
+.bar{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;max-width:760px}
+.panel{background:var(--pn);border-radius:10px;padding:10px 14px;display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px 18px;width:100%;max-width:760px;box-sizing:border-box}
+label{display:flex;flex-direction:column;font-size:12px;gap:2px}
+input[type=range]{width:100%}
+input[type=text],select{background:#0b0d16;color:var(--fg);border:1px solid #2b3550;border-radius:6px;padding:6px;font:13px ui-monospace,Menlo,Consolas,monospace}
+.wide{grid-column:1/-1}
+button,.btn{background:#263247;color:#fff;border:0;border-radius:8px;padding:10px 16px;font-weight:600;cursor:pointer;font-size:13px}
+.hot{background:#b86b35}
+canvas{max-width:100%;max-height:78vh;width:auto;height:auto;background:#02030a;border-radius:6px;cursor:crosshair}
+</style></head><body>
+<h1>GLYPH PARTICLE PORTRAIT</h1>
+<p>Upload any image: sparks gather, burst out, and thousands of tiny characters form it. <b>Click the face</b> on the picture if it isn’t centred.</p>
+<div class="bar">
+  <label class="btn hot">Upload photo<input id="f" type="file" accept="image/*" hidden></label>
+  <button id="replay">Replay</button><button id="rec">Download video</button><button id="png">Download PNG</button>
+</div>
+<div class="panel">
+  <label>Particle size (smaller = finer)<input id="size" type="range" min="3" max="12" step="1" value="5"></label>
+  <label>Detail (glyph count)<input id="det" type="range" min="4000" max="28000" step="1000" value="16000"></label>
+  <label>Face focus (whole image → tight)<input id="focus" type="range" min="0" max="1" step="0.01" value="0.85"></label>
+  <label>Face size<input id="fsize" type="range" min="0.05" max="0.5" step="0.005" value="0.17"></label>
+  <label>Sharpness<input id="shp" type="range" min="0" max="2" step="0.05" value="1"></label>
+  <label>Contrast<input id="con" type="range" min="0.8" max="2" step="0.01" value="1.2"></label>
+  <label>Colour<input id="sat" type="range" min="0.5" max="2.5" step="0.01" value="1.4"></label>
+  <label>Dark edges<input id="vig" type="range" min="0" max="1" step="0.01" value="0.35"></label>
+  <label>Dim background around face<input id="iso" type="range" min="0" max="1" step="0.01" value="0"></label>
+  <label>Zoom<input id="zoom" type="range" min="0.6" max="3" step="0.01" value="1"></label>
+  <label>Left / right<input id="sx" type="range" min="-0.5" max="0.5" step="0.005" value="0"></label>
+  <label>Up / down<input id="sy" type="range" min="-0.5" max="0.5" step="0.005" value="0"></label>
+  <label>Character set
+    <select id="preset"><option value=".,-:/1l7IO0">Reference (video)</option><option value="0123456789">Digits</option><option value="01">Binary</option><option value="·.:;+*oO0@">Dots</option><option value="░▒▓█">Blocks</option><option value=".:-=+*#%@">Symbols</option><option value="·•:;+×*◦○●◆★#%&amp;@">Special</option><option value="">Custom (type below)</option></select></label>
+  <label class="wide">Characters (type any, special ones too)<input id="chars" type="text" value=".,-:/1l7IO0"></label>
+</div>
+<p id="msg">Sliders update the animation live.</p>
+<canvas id="c"></canvas>
+<script>
+const $=id=>document.getElementById(id),clamp=(v,a,b)=>Math.min(b,Math.max(a,v)),lerp=(a,b,t)=>a+(b-a)*t;
+const FONT='"DejaVu Sans Mono",Consolas,Menlo,"Courier New",monospace';
+let CW=5,CH=8,COLS=100,ROWS=100,W=500,H=800,N=1e4,RAMP=[' ','.','0'];
+const LEAD=.6,FORM=3.4,TOTAL=7.2,SPARK='rgb(255,215,150)',BG='#02030a';
+const cv=$('c'),ctx=cv.getContext('2d'),off=document.createElement('canvas'),oc=off.getContext('2d');
+let img=null,P=null,done=new Uint8Array(1),running=false,rec=null,t0=0,crop=[0,0,1,1],face={x:.5,y:.38,r:.1,set:false};
+function rng(a){return()=>{a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+const R2=rng(7);
+
+function buildRamp(){ // sort characters by REAL ink coverage so tone maps to glyph weight
+  let cs=[...new Set([...$('chars').value].filter(c=>c.trim()))];if(!cs.length)cs=[...'.,-:/1l7IO0'];
+  const c=document.createElement('canvas');c.width=c.height=48;const g=c.getContext('2d',{willReadFrequently:true});
+  g.font='32px '+FONT;g.textAlign='center';g.textBaseline='middle';
+  const m=cs.map(ch=>{g.clearRect(0,0,48,48);g.fillStyle='#fff';g.fillText(ch,24,24);
+    const d=g.getImageData(0,0,48,48).data;let s=0;for(let i=3;i<d.length;i+=4)s+=d[i];return{ch,s}}).filter(o=>o.s>200).sort((a,b)=>a.s-b.s);
+  if(!m.length)return;const lv=clamp(m.length,1,24),pick=[];
+  for(let i=0;i<lv;i++){const tg=m[0].s+(m[m.length-1].s-m[0].s)*(lv==1?1:i/(lv-1));
+    const o=[...m].sort((a,b)=>Math.abs(a.s-tg)-Math.abs(b.s-tg)).find(o=>!pick.includes(o));if(o)pick.push(o)}
+  pick.sort((a,b)=>a.s-b.s);RAMP=[' ',...pick.map(o=>o.ch)];
+}
+function setGrid(a){
+  CW=+$('size').value;CH=Math.round(CW*1.5);const k=CH/CW,tg=+$('det').value;
+  const r=clamp(Math.round(Math.sqrt(tg/(k*a))/2)*2,40,420),c=clamp(Math.round(k*a*r),40,600);
+  ROWS=r;COLS=c;W=c*CW;H=r*CH;N=c*r;
+  for(const q of [cv,off]){q.width=W;q.height=H}
+  ctx.font=oc.font=(CW*1.7)+'px '+FONT;
+  for(const x of [ctx,oc]){x.textBaseline='middle';x.textAlign='center'}
+  done=new Uint8Array(N);
+}
+function demo(){const d=document.createElement('canvas');d.width=400;d.height=600;const g=d.getContext('2d');
+  g.fillStyle='#000';g.fillRect(0,0,400,600);const r=g.createRadialGradient(200,240,10,200,260,190);
+  r.addColorStop(0,'#ffe0c0');r.addColorStop(.6,'#c98a64');r.addColorStop(1,'#000');g.fillStyle=r;g.beginPath();g.ellipse(200,260,130,170,0,0,7);g.fill();
+  g.fillStyle='#3a1a14';g.beginPath();g.ellipse(160,230,22,9,0,0,7);g.ellipse(240,230,22,9,0,0,7);g.fill();
+  g.fillStyle='#b02a3a';g.beginPath();g.ellipse(200,330,38,12,0,0,7);g.fill();return d}
+
+function box(iw,ih){ // face focus blends whole image -> tight head crop
+  const asp=W/H,fullH=Math.min(ih,iw/asp),f=+$('focus').value,fh=2*face.r*1.15,tight=Math.min(3.1*fh,fullH);
+  let hc=Math.pow(fullH,1-f)*Math.pow(tight,f);
+  const cx=lerp(iw/2,face.x,f),cy=lerp(ih/2,face.y+.10*hc,f);
+  hc/=+$('zoom').value;let wc=hc*asp;
+  let l=cx-wc/2+(+$('sx').value)*wc,t=cy-hc/2+(+$('sy').value)*hc;
+  const k=Math.min(1,iw/wc,ih/hc);wc*=k;hc*=k;l=clamp(l,0,iw-wc);t=clamp(t,0,ih-hc);return[l,t,wc,hc,fh];
+}
+function build(){
+  buildRamp();
+  const src=img||demo(),iw=src.width,ih=src.height;
+  if(!face.set)face.r=+$('fsize').value*Math.min(iw,ih);else face.r=+$('fsize').value*Math.min(iw,ih);
+  const [l,t,wc,hc,fh]=box(iw,ih);crop=[l,t,wc,hc];
+  const mid=document.createElement('canvas');mid.width=COLS*4;mid.height=ROWS*4;
+  const m=mid.getContext('2d');m.imageSmoothingQuality='high';m.drawImage(src,l,t,wc,hc,0,0,mid.width,mid.height);
+  const sm=document.createElement('canvas');sm.width=COLS;sm.height=ROWS;
+  const s=sm.getContext('2d');s.imageSmoothingQuality='high';s.drawImage(mid,0,0,COLS,ROWS);
+  const px=s.getImageData(0,0,COLS,ROWS).data;
+  const sat=+$('sat').value,con=+$('con').value,vig=+$('vig').value,iso=+$('iso').value,shp=+$('shp').value;
+  const rgb=new Float32Array(N*3);
+  for(let i=0;i<N;i++){const r=px[i*4],g=px[i*4+1],b=px[i*4+2],y=.299*r+.587*g+.114*b;
+    rgb[i*3]=clamp(y+(r-y)*sat,0,255);rgb[i*3+1]=clamp(y+(g-y)*sat,0,255);rgb[i*3+2]=clamp(y+(b-y)*sat,0,255)}
+  if(shp>0){ // unsharp mask (3x3) to keep eyes, lips and edges crisp
+    const o=Float32Array.from(rgb);
+    for(let y=1;y<ROWS-1;y++)for(let x=1;x<COLS-1;x++)for(let k=0;k<3;k++){
+      let a=0;for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++)a+=o[((y+dy)*COLS+x+dx)*3+k];
+      const c=o[(y*COLS+x)*3+k];rgb[(y*COLS+x)*3+k]=clamp(c+shp*.9*(c-a/9),0,255)}
+  }
+  const fcx=(face.x-l)/wc,fcy=(face.y-t)/hc,fr=(fh*.6)/hc,asp=W/H;
+  const D=i=>{const c=i%COLS,r=(i/COLS)|0;return Math.hypot((c/(COLS-1)-fcx)*asp,r/(ROWS-1)-fcy)/Math.max(fr,.01)};
+  let sum=0,cnt=0;for(let i=0;i<N;i++)if(D(i)<.8){sum+=.299*rgb[i*3]+.587*rgb[i*3+1]+.114*rgb[i*3+2];cnt++}
+  const gain=cnt>20?clamp(170/Math.max(sum/cnt,1),.8,2.2):1; // expose for the face, not the background
+  const lum=new Float32Array(N),face_l=170*.55;
+  for(let i=0;i<N;i++){
+    const c=i%COLS,rw=(i/COLS)|0,nx=(c/(COLS-1)-fcx)/Math.max(.18,fr*1.45),ny=(rw/(ROWS-1)-fcy)/Math.max(.24,fr*2);
+    let mask=Math.max(.4,clamp(1-vig*Math.pow(Math.max(0,Math.hypot(nx,ny)-.55),1.6)*1.8,0,1));
+    mask*=1-.8*iso*Math.pow(clamp((D(i)-1.5)/1.1,0,1),1.1);
+    for(let k=0;k<3;k++)rgb[i*3+k]=clamp(rgb[i*3+k]*gain,0,255);
+    {const l0=.299*rgb[i*3]+.587*rgb[i*3+1]+.114*rgb[i*3+2],wb=clamp((D(i)-.85)/.6,0,1)*iso,cap=Math.min(1,face_l/Math.max(l0,1));
+     for(let k=0;k<3;k++)rgb[i*3+k]*=mask*(1-wb+wb*cap)}
+    lum[i]=.299*rgb[i*3]+.587*rgb[i*3+1]+.114*rgb[i*3+2];
+  }
+  const sorted=Float32Array.from(lum).sort(),lo=sorted[(N*.01)|0],hi=sorted[(N*.99)|0];
+  const R=rng(2026),gauss=()=>Math.sqrt(-2*Math.log(R()+1e-9))*Math.cos(6.2832*R());
+  const o={tx:new Float32Array(N),ty:new Float32Array(N),sx:new Float32Array(N),sy:new Float32Array(N),delay:new Float32Array(N),dur:new Float32Array(N),sw:new Float32Array(N),g:new Uint8Array(N),col:new Array(N),dist:new Float32Array(N)};
+  const ex=fcx*W,ey=fcy*H;let md=1;
+  for(let i=0;i<N;i++){
+    const L=clamp(Math.pow(clamp((lum[i]-lo)/(hi-lo+1e-6),0,1),1/con),0,1);
+    o.g[i]=L<.035?0:clamp(1+Math.floor(Math.pow(L,.9)*(RAMP.length-1)),1,RAMP.length-1);
+    const mx=Math.max(rgb[i*3],rgb[i*3+1],rgb[i*3+2])+1,v=clamp(.38+.85*L,0,1);
+    const ch=k=>Math.round(clamp((.7*rgb[i*3+k]/mx+.3*clamp(rgb[i*3+k]/255*1.6,0,1))*v,0,1)*255);
+    o.col[i]='rgb('+ch(0)+','+ch(1)+','+ch(2)+')';
+    o.tx[i]=(i%COLS)*CW+CW/2;o.ty[i]=((i/COLS)|0)*CH+CH/2;
+    o.sx[i]=ex+gauss()*W*.045;o.sy[i]=ey+gauss()*H*.045;   // burst starts at the face
+    o.dist[i]=Math.hypot(o.tx[i]-ex,o.ty[i]-ey);md=Math.max(md,o.dist[i]);
+    o.sw[i]=(R()-.5)*1.3;o.dur[i]=.28+.1*R();
+  }
+  for(let i=0;i<N;i++)o.delay[i]=.55*Math.pow(o.dist[i]/md,.9)+.12*(1-clamp((lum[i]-lo)/(hi-lo+1e-6),0,1))+.25*R();
+  let a=1e9,b=-1e9;for(const d of o.delay){a=Math.min(a,d);b=Math.max(b,d)}
+  for(let i=0;i<N;i++)o.delay[i]=(o.delay[i]-a)/(b-a)*.62;
+  P=o;
+}
+function play(){if(!P)build();done.fill(0);oc.fillStyle=BG;oc.fillRect(0,0,W,H);t0=performance.now();if(!running){running=true;requestAnimationFrame(loop)}}
+function loop(now){
+  const t=(now-t0)/1000,u=(t-LEAD)/FORM,L=RAMP.length;
+  ctx.globalCompositeOperation='source-over';ctx.globalAlpha=1;ctx.drawImage(off,0,0);
+  for(let i=0;i<N;i++){
+    if(done[i])continue;const q=clamp((u-P.delay[i])/P.dur[i],0,1);if(q<=0)continue;
+    if(q>=1){done[i]=1;if(P.g[i]){oc.fillStyle=ctx.fillStyle=P.col[i];oc.fillText(RAMP[P.g[i]],P.tx[i],P.ty[i]);ctx.fillText(RAMP[P.g[i]],P.tx[i],P.ty[i])}continue}
+    const p=1-Math.pow(1-q,3),s=Math.sin(Math.PI*q)*P.sw[i],dx=P.tx[i]-P.sx[i],dy=P.ty[i]-P.sy[i];
+    const x=P.sx[i]+dx*p-dy*s,y=P.sy[i]+dy*p+dx*s,gi=R2()<Math.pow(1-q,.7)?1+((R2()*(L-1))|0):P.g[i]||1;
+    ctx.globalAlpha=Math.min(1,q/.18);ctx.fillStyle=q<.7?SPARK:P.col[i];ctx.fillText(RAMP[gi],x,y);
+  }
+  ctx.globalAlpha=1;
+  if(u>1.05){const th=t-LEAD-FORM,cy=((th*.28)%1.5-.25)*H,gr=ctx.createLinearGradient(0,cy-60,0,cy+60);
+    gr.addColorStop(0,'rgba(255,220,170,0)');gr.addColorStop(.5,'rgba(255,220,170,.10)');gr.addColorStop(1,'rgba(255,220,170,0)');
+    ctx.globalCompositeOperation='lighter';ctx.fillStyle=gr;ctx.fillRect(0,cy-60,W,120);ctx.globalCompositeOperation='source-over';
+    for(let k=0;k<90;k++){const i=(R2()*N)|0;if(!P.g[i])continue;const gi=clamp(P.g[i]+((R2()*5)|0)-2,1,L-1);
+      ctx.fillStyle=BG;ctx.fillRect(P.tx[i]-CW/2,P.ty[i]-CH/2,CW,CH);ctx.fillStyle=P.col[i];ctx.fillText(RAMP[gi],P.tx[i],P.ty[i])}}
+  requestAnimationFrame(loop);
+}
+// ---- UI ----
+async function detect(im){ // Chrome/Edge expose FaceDetector; otherwise the face stays where you click
+  const d=Math.min(im.width,im.height);face={x:im.width/2,y:im.height*.38,r:.17*d,set:false};
+  try{const fd=new FaceDetector({fastMode:false,maxDetectedFaces:3}),r=await fd.detect(im);
+    if(r.length){const b=r.sort((a,b)=>b.boundingBox.width-a.boundingBox.width)[0].boundingBox;
+      face={x:b.x+b.width/2,y:b.y+b.height/2,r:Math.max(b.width,b.height)/2,set:true};$('fsize').value=clamp(face.r/d,.05,.5);
+      $('msg').textContent='Face found automatically. Click the picture to move it if it’s wrong.';return}}catch(e){}
+  $('msg').textContent='Click on the face in the picture so the animation can focus on it.';
+}
+function refresh(regrid){clearTimeout(refresh.t);refresh.t=setTimeout(()=>{if(regrid){const s=img||demo();setGrid(s.width/s.height)}build();play()},120)}
+$('f').onchange=e=>{const file=e.target.files[0];if(!file)return;const im=new Image();
+  im.onload=async()=>{img=im;await detect(im);setGrid(im.width/im.height);build();play()};
+  im.onerror=()=>$('msg').textContent='Could not read that image. Try JPG or PNG.';im.src=URL.createObjectURL(file)};
+for(const id of ['size','det'])$(id).oninput=()=>refresh(true);
+for(const id of ['focus','fsize','zoom','sx','sy','vig','iso','sat','con','shp'])$(id).oninput=()=>refresh(false);
+$('chars').oninput=()=>{$('preset').value='';refresh(false)};
+$('preset').onchange=()=>{if($('preset').value){$('chars').value=$('preset').value;refresh(false)}};
+$('replay').onclick=play;
+cv.onclick=e=>{const r=cv.getBoundingClientRect(),fx=(e.clientX-r.left)/r.width,fy=(e.clientY-r.top)/r.height;
+  face.x=crop[0]+fx*crop[2];face.y=crop[1]+fy*crop[3];face.set=true;refresh(false);$('msg').textContent='Face position set.'};
+async function save(name,blob){
+  try{if(window.claude&&claude.use){const d=await claude.use('downloads');if(d){await d.save({filename:name,data:blob});return}}
+    const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();a.remove()}
+  catch(e){$('msg').textContent='Saving is blocked here. Screen-record the page, or use the Python project for MP4.'}}
+$('png').onclick=()=>cv.toBlob(b=>save('portrait.png',b),'image/png');
+$('rec').onclick=()=>{if(rec||!window.MediaRecorder){$('msg').textContent='Recording is not supported in this browser.';return}
+  const mt=['video/mp4','video/webm;codecs=vp9','video/webm'].find(m=>MediaRecorder.isTypeSupported(m))||'',chunks=[];
+  rec=new MediaRecorder(cv.captureStream(30),{mimeType:mt,videoBitsPerSecond:8e6});
+  rec.ondataavailable=e=>e.data.size&&chunks.push(e.data);
+  rec.onstop=()=>{const ext=mt.startsWith('video/mp4')?'mp4':'webm';rec=null;$('rec').textContent='Download video';save('portrait_animation.'+ext,new Blob(chunks,{type:mt||'video/webm'}))};
+  $('rec').textContent='Recording…';play();rec.start();setTimeout(()=>rec&&rec.stop(),TOTAL*1000)};
+setGrid(2/3);face={x:200,y:230,r:80,set:true};$('fsize').value=.2;build();play();
+</script></body></html>
